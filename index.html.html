@@ -1,0 +1,237 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>AR Snooker 3D</title>
+<style>
+*{box-sizing:border-box;margin:0;font-family:system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+html,body{height:100%;overflow:hidden;background:#0c2a22;color:#f5efdc}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}video{display:none}
+#ui,#pad,.screen{position:fixed;inset:0}#pad{touch-action:none}
+button,input{font-size:15px;border-radius:8px;border:1px solid #c8a45a;background:#123b30;color:inherit;padding:10px 12px}
+button.main{background:#c8a45a;color:#1a1408;font-weight:700}
+.bar{position:fixed;left:0;right:0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:8px}
+#top{top:env(safe-area-inset-top)}#bottom{bottom:env(safe-area-inset-bottom)}
+.p{flex:1;background:#000a;padding:6px 10px;border-radius:8px;border:2px solid transparent}.p.on{border-color:#e8c56d}.p b{float:right;font-size:22px}
+#info{width:100%;text-align:center;text-shadow:0 1px 3px #000}
+input[type=range]{flex:1;min-width:120px;padding:0}
+.screen{background:#0c2a22f2;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:safe center;padding:24px;text-align:center;overflow:auto}
+.screen>button,.screen>input{width:min(300px,100%);flex:none}[hidden]{display:none!important}
+@media (orientation:landscape){
+#top{right:150px;left:env(safe-area-inset-left);padding:4px;gap:4px}.p{padding:2px 10px}.p b{font-size:18px}#info{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bottom,#place{top:0;bottom:0!important;left:auto;right:env(safe-area-inset-right);width:150px;display:grid;grid-template-columns:1fr 1fr;align-content:center;gap:6px;padding:6px;overflow-y:auto;background:#081c17}
+#bottom>*,#place>*{min-width:0;width:100%;font-size:13px;text-align:center}#bottom button{padding:9px 2px}
+#bottom label,#power,#shoot,#place>*{grid-column:span 2}#bottom label{order:-3}#power{order:-2}#shoot{order:-1;padding:14px 2px!important}#aim,#cam,#pause,#set{order:1}}
+</style></head><body>
+<div id="ui"><div id="pad"></div>
+<div class="bar" id="top" hidden><div class="p" id="p0"></div><div class="p" id="p1"></div><div id="info"></div></div>
+<div class="bar" id="place" style="bottom:env(safe-area-inset-bottom)" hidden>
+ <label>ขนาด</label><input type="range" id="size" min="0.2" max="1.3" step="0.01" value="0.4">
+ <label>หมุน</label><input type="range" id="rot" min="-180" max="180" value="0">
+ <button class="main" id="confirm">CONFIRM</button></div>
+<div class="bar" id="bottom" hidden>
+ <label>POWER <span id="pv">40%</span></label><input type="range" id="power" min="0" max="100" value="40">
+ <button id="l">◀ ละเอียด</button><button id="aim">AIM</button><button id="r">ละเอียด ▶</button>
+ <button class="main" id="shoot">SHOOT</button><button id="cam">CAMERA</button><button id="pause">PAUSE</button><button id="set">SETTINGS</button></div>
+<div id="big" hidden style="position:fixed;left:0;right:0;top:30%;text-align:center;font-size:30px;font-weight:800;text-shadow:0 2px 6px #000;pointer-events:none"></div>
+ <div class="screen" id="screen"></div></div>
+<script type="module">
+import * as T from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import * as C from 'https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js';
+const $=id=>document.getElementById(id);
+const L=1.785,W=.889,R=.036,NAMES={red:'แดง',yellow:'เหลือง',green:'เขียว',brown:'น้ำตาล',blue:'น้ำเงิน',pink:'ชมพู',black:'ดำ'};
+const VAL={red:1,yellow:2,green:3,brown:4,blue:5,pink:6,black:7},ORDER=Object.keys(VAL).slice(1);
+const COL={cue:0xf8f4e6,red:0xb3121b,yellow:0xf2c500,green:0x0b7a3b,brown:0x6b3a1c,blue:0x1450b8,pink:0xf07c9b,black:0x111111};
+const SPOT={yellow:[-1.048,.292],green:[-1.048,-.292],brown:[-1.048,0],blue:[0,0],pink:[.892,0],black:[1.461,0]};
+
+/* ---------- ฉาก 3D ---------- */
+const ren=new T.WebGLRenderer({antialias:true,alpha:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,3));ren.shadowMap.enabled=true;ren.xr.enabled=true;
+document.body.insertBefore(ren.domElement,$('ui'));
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(55,1,.02,40),table=new T.Group();
+scene.add(table,new T.HemisphereLight(0xffffff,0x334433,1.6));
+const sun=new T.DirectionalLight(0xffffff,1.8);sun.position.set(1,4,1);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);scene.add(sun);
+const resize=()=>{if(ren.xr.isPresenting)return;const side=innerWidth>innerHeight,bar=$('bottom').hidden?$('place'):$('bottom'),t=$('top').offsetHeight,
+  w=innerWidth-(side?bar.offsetWidth:0),h=innerHeight-t-(side?0:bar.offsetHeight);
+ Object.assign(ren.domElement.style,{left:0,top:t+'px',width:w+'px',height:h+'px'});ren.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()};
+addEventListener('resize',resize);const ro=new ResizeObserver(resize);['top','bottom','place'].forEach(i=>ro.observe($(i)));resize();
+const mat=(c,r=.8)=>new T.MeshStandardMaterial({color:c,roughness:r});
+function mesh(geo,m,x=0,y=0,z=0){const o=new T.Mesh(geo,m);o.position.set(x,y,z);o.receiveShadow=o.castShadow=true;table.add(o);return o}
+const felt=document.createElement('canvas');felt.width=felt.height=1024;const g=felt.getContext('2d');
+g.fillStyle='#137a45';g.fillRect(0,0,1024,1024);for(let i=0;i<90000;i++){g.fillStyle=i%2?'#c8ffd82e':'#00200c48';g.fillRect(Math.random()*1024,Math.random()*1024,1.5,3+Math.random()*4)}
+const ft=new T.CanvasTexture(felt);ft.wrapS=ft.wrapT=T.RepeatWrapping;ft.repeat.set(6,3);ft.colorSpace=T.SRGBColorSpace;ft.anisotropy=16;
+mesh(new T.BoxGeometry(2*L+.1,.08,2*W+.1),new T.MeshStandardMaterial({map:ft,bumpMap:ft,bumpScale:.6,roughness:1}),0,-.04);
+const wood=mat(0x4a2412,.4),rubber=mat(0x0f6238);
+const railL=[],railS=[];
+for(const s of[-1,1]){railL.push(mesh(new T.BoxGeometry(2*L+.34,.14,.12),wood,0,-.01,s*(W+.11)));railS.push(mesh(new T.BoxGeometry(.12,.14,2*W+.1),wood,s*(L+.11),-.01,0));
+ for(const z of[-1,1])mesh(new T.CylinderGeometry(.08,.05,.8,16),wood,s*(L-.1),-.48,z*(W-.1))}
+const POCKETS=[[-L,-W],[L,-W],[-L,W],[L,W],[0,-W-.02],[0,W+.02]];
+for(const[x,z]of POCKETS)mesh(new T.CylinderGeometry(.085,.085,.006,24),mat(0x000000),x,.002,z);
+const line=(pts,c=0xffffff)=>{const o=new T.Line(new T.BufferGeometry().setFromPoints(pts.map(p=>new T.Vector3(p[0],p[2]??.004,p[1]))),new T.LineBasicMaterial({color:c}));table.add(o);return o};
+line([[-1.048,-W],[-1.048,W]]);line([...Array(25)].map((_,i)=>{const a=Math.PI/2+i*Math.PI/24;return[-1.048+.292*Math.cos(a),.292*Math.sin(a)]}));
+
+/* ---------- ฟิสิกส์ ---------- */
+const world=new C.World({gravity:new C.Vec3(0,-9.82,0)});world.solver.iterations=20;
+const mb=new C.Material(),mf=new C.Material(),mc=new C.Material();
+for(const[a,b,friction,restitution]of[[mb,mb,.03,.95],[mb,mf,.2,.1],[mb,mc,.05,.82]])world.addContactMaterial(new C.ContactMaterial(a,b,{friction,restitution,contactEquationStiffness:a===mb&&b===mb?1e8:1e7,contactEquationRelaxation:3}));
+const floor=new C.Body({mass:0,material:mf,shape:new C.Plane()});floor.quaternion.setFromEuler(-Math.PI/2,0,0);world.addBody(floor);
+function cushion(x,z,w,d){world.addBody(new C.Body({mass:0,material:mc,shape:new C.Box(new C.Vec3(w/2,.06,d/2)),position:new C.Vec3(x,.05,z)}));mesh(new T.BoxGeometry(w,.06,d),rubber,x,.03,z)}
+const len=L-.085-.07,mid=(L-.085+.07)/2;
+for(const s of[-1,1]){for(const t of[-1,1])cushion(t*mid,s*(W+.025),len,.05);cushion(s*(L+.025),0,.05,2*W-.17)}
+let balls=[],first=null,potted=[],focus,follow=true,wait=0;
+const big=t=>{$('big').textContent=t;$('big').hidden=!t};
+function addBall(type,x,z){const body=new C.Body({mass:.15,material:mb,shape:new C.Sphere(R),linearDamping:.02,angularDamping:.05,position:new C.Vec3(x,R,z)});
+ world.addBody(body);const m=mesh(new T.SphereGeometry(R,32,20),mat(COL[type],.12),x,R,z),b={type,body,m,on:true};body.ball=b;balls.push(b);return b}
+let cue;
+function rack(){balls.forEach(b=>{world.removeBody(b.body);table.remove(b.m)});balls=[];
+ cue=addBall('cue',-1.15,.12);ORDER.forEach(c=>addBall(c,...SPOT[c]));
+ for(let i=0;i<5;i++)for(let j=0;j<=i;j++)addBall('red',.892+2*R+.004+i*(2*R*.87+.001),(j-i/2)*(2*R+.001));
+ cue.body.addEventListener('collide',e=>{const o=e.body.ball;if(o&&!first){first=o.type;focus=o}});
+ balls.forEach(b=>b.body.addEventListener('collide',e=>{const v=Math.abs(e.contact.getImpactVelocityAlongNormal());if(rolling&&v>.15&&(e.body.ball?b.body.id<e.body.id:e.body!==floor))beep(e.body.ball?1500:220,.05,Math.min(v/4,.4))}))}
+
+/* ---------- เสียง ---------- */
+let ac,sound=true,guideOn=true;
+function beep(f,d=.08,v=.3,at=0){if(!sound||!ac)return;const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+at;o.frequency.value=f;a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d)}
+function say(s){if(sound&&window.speechSynthesis){const u=new SpeechSynthesisUtterance(s);u.lang='th-TH';speechSynthesis.speak(u)}}
+
+/* ---------- กติกา ---------- */
+let names=['PLAYER 1','PLAYER 2'],score,turn,on,state='menu',rolling=false,inHand;
+const reds=()=>balls.filter(b=>b.on&&b.type==='red').length;
+const lowest=()=>ORDER.find(c=>balls.some(b=>b.on&&b.type===c));
+function newGame(){rack();big('');wait=0;score=[0,0];turn=0;on='red';rolling=false;inHand=true;hud()}
+function free(x,z,self){return balls.every(b=>b===self||!b.on||Math.hypot(b.body.position.x-x,b.body.position.z-z)>2*R)}
+function put(b,x,z){b.on=true;b.sink=null;b.m.visible=true;b.m.scale.setScalar(1);b.body.position.set(x,R,z);b.body.velocity.setZero();b.body.angularVelocity.setZero();if(!b.body.world)world.addBody(b.body)}
+function respot(b){let p=[SPOT[b.type],...ORDER.slice().reverse().map(c=>SPOT[c])].find(q=>free(...q,b));
+ if(!p){let x=SPOT[b.type][0];while(!free(x,0,b)&&x<L-R)x+=.01;p=[x,0]}put(b,...p)}
+function judge(){
+ const cueIn=potted.includes(cue),objs=potted.filter(b=>b!==cue),was=on;
+ const target=was==='color'?(first&&first!=='red'?first:null):was;
+ const foul=cueIn||!first||first!==target||objs.some(b=>b.type!==target);
+ let msg;
+ if(foul){const pts=Math.max(4,VAL[was]||0,VAL[first]||0,...objs.map(b=>VAL[b.type]));score[1-turn]+=pts;msg='ฟาวล์ คู่แข่งได้ '+pts+' แต้ม';
+  objs.filter(b=>b.type!=='red').forEach(respot)}
+ else{const pts=objs.reduce((s,b)=>s+VAL[b.type],0);score[turn]+=pts;msg=pts?names[turn]+' ได้ '+pts+' แต้ม':'ไม่ลงหลุม';
+  if(objs.length&&(was==='color'))objs.forEach(respot)}
+ const pot=!foul&&objs.length;
+ if(pot&&was==='red')on='color';else if(!pot||was==='color')on=reds()?'red':lowest();else on=lowest();
+ if(was==="black"&&(foul||pot))on=undefined;
+ if(cueIn){inHand=true;let z=0;while(!free(-1.15,z,cue)&&z<.28)z+=.02;put(cue,-1.15,z)}
+ if(!on){if(score[0]===score[1]){respot(balls.find(b=>b.type==='black'));on='black';inHand=true;msg+=' คะแนนเสมอ ตั้งลูกดำใหม่'}else return win()}
+ if(!pot){turn=1-turn;panel(`<h2>ส่งโทรศัพท์ให้ ${esc(names[turn])}</h2><p>${esc(msg)}</p>`,[['พร้อมแล้ว',hide],...(foul?[['ให้คู่แข่งแทงต่อ',()=>{turn=1-turn;hud();hide()}]]:[])])}
+ say(msg);hud(msg)}
+function win(){const w=score[0]>score[1]?0:1;hud();[523,659,784,1047].forEach((f,i)=>beep(f,.3,.3,i*.18));say('ผู้ชนะคือ '+names[w]);
+ panel(`<h1>${esc(names[w])} ชนะ</h1><p>${score[0]} : ${score[1]}</p>`,[['เล่นใหม่',()=>{newGame();hide()}],['เมนูหลัก',menu]])}
+function hud(msg){for(const i of[0,1]){$('p'+i).innerHTML=`${esc(names[i])}<b>${score[i]}</b>`;$('p'+i).classList.toggle('on',i===turn)}
+ $('info').textContent=`ตาของ ${names[turn]} · แทง${on==='color'?'ลูกสีใดก็ได้':on?'ลูก'+NAMES[on]:''}${inHand?' · แตะใน D เพื่อวางลูกขาว':''}${msg?' · '+msg:''}`}
+const esc=s=>s.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+
+/* ---------- หน้าจอ ---------- */
+function panel(html,btns){const s=$('screen');s.innerHTML=html;for(const[t,f]of btns){const b=document.createElement('button');b.textContent=t;b.onclick=f;s.append(b)}s.hidden=false}
+const hide=()=>$('screen').hidden=true;
+function menu(){state='menu';['top','bottom','place'].forEach(i=>$(i).hidden=true);
+ panel('<h1>AR Snooker 3D</h1>',[['PLAY',start],['TWO PLAYERS',ask],['SETTINGS',()=>settings(menu)],['HOW TO PLAY',howto]])}
+function ask(){panel('<h2>ชื่อผู้เล่น</h2><input id="n0" maxlength="14" placeholder="PLAYER 1"><input id="n1" maxlength="14" placeholder="PLAYER 2">',[['START GAME',()=>{names=[0,1].map(i=>$('n'+i).value.trim()||'PLAYER '+(i+1));start()}],['กลับ',menu]])}
+function howto(){panel('<h2>วิธีเล่น</h2><p>จัดโต๊ะแล้วกด CONFIRM<br>ลากนิ้วซ้ายขวาเพื่อเล็ง ตั้ง POWER แล้วกด SHOOT<br>แทงแดงสลับสี เมื่อแดงหมดแทงสีตามลำดับ 2 ถึง 7<br>ฟาวล์เสียอย่างน้อย 4 แต้ม</p>',[['กลับ',menu]])}
+const WIDTH=[['ปกติ',1],['กว้าง',1.7],['แคบ',.6]],WOOD=[['ไม้น้ำตาล',0x4a2412],['ดำ',0x161616],['ไม้อ่อน',0xa8743c],['แดง',0x6e1418]],BOUNCE=[['ปกติ',.82],['เด้งมาก',.93],['เด้งน้อย',.65]];
+let wi=0,wo=0,bo=0;
+function rails(){const k=WIDTH[wi][1];[-1,1].forEach((d,i)=>{railL[i].scale.set((2*L+.1+.24*k)/(2*L+.34),1,k);railL[i].position.z=d*(W+.05+.06*k);railS[i].scale.x=k;railS[i].position.x=d*(L+.05+.06*k)});
+ wood.color.set(WOOD[wo][1]);world.contactmaterials.find(c=>c.materials.includes(mc)).restitution=BOUNCE[bo][1]}
+function settings(back){const edit=f=>()=>{f();rails();settings(back)};
+ const btn=[['ความกว้างขอบ: '+WIDTH[wi][0],edit(()=>wi=(wi+1)%WIDTH.length)],['สีขอบ: '+WOOD[wo][0],edit(()=>wo=(wo+1)%WOOD.length)],['แรงเด้งชิ่ง: '+BOUNCE[bo][0],edit(()=>bo=(bo+1)%BOUNCE.length)],['เสียง: '+(sound?'เปิด':'ปิด'),()=>{sound=!sound;settings(back)}],['เส้นเล็ง: '+(guideOn?'เปิด':'ปิด'),()=>{guideOn=!guideOn;settings(back)}],['กล้องตามลูก: '+(follow?'เปิด':'ปิด'),()=>{follow=!follow;settings(back)}]];
+ if(state==='play')btn.push(['จัดโต๊ะใหม่',()=>{hide();placing()}],['เริ่มเกมใหม่',()=>{newGame();hide()}],['เมนูหลัก',menu]);
+ panel(`<h2>${state==='play'?'พักเกม':'ตั้งค่า'}</h2>`,[...btn,[state==='play'?'เล่นต่อ':'กลับ',back]])}
+
+/* ---------- กล้อง / AR ---------- */
+let xrOK=false,hitSrc=null,note='';
+navigator.xr?.isSessionSupported('immersive-ar').then(v=>xrOK=v).catch(()=>{});
+async function start(){ac=ac||new AudioContext();ac.resume();
+ if(ren.xr.isPresenting){newGame();return placing()}
+ if(!xrOK)return preview('อุปกรณ์หรือเบราว์เซอร์นี้ไม่รองรับ AR Tracking');
+ let s;try{s=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],optionalFeatures:['anchors'],domOverlay:{root:$('ui')}});
+  ren.xr.setReferenceSpaceType('local');await ren.xr.setSession(s);
+  hitSrc=await s.requestHitTestSource({space:await s.requestReferenceSpace('viewer')});
+  s.addEventListener('end',()=>{hitSrc=anchor=floorPos=null;reticle.visible=false;resize();menu()});
+  note='ส่องพื้นช้าๆ จนเห็นวงแหวน แล้วแตะเพื่อวางโต๊ะ';newGame();placing()}
+ catch(e){s?.end().catch(()=>{});preview('เปิด AR ไม่สำเร็จ ('+e.name+')')}}
+function preview(why){panel(`<h2>${esc(why)}</h2><p>เล่นได้ในโหมด 3D Table Preview ซึ่งไม่ใช้กล้อง และโต๊ะไม่ได้ยึดกับพื้นจริง</p>`,[['เล่นแบบ 3D Preview',()=>{note='3D Table Preview (ไม่มี AR Tracking)';newGame();placing()}],['ลองเปิด AR อีกครั้ง',start],['กลับ',menu]])}
+const reticle=new T.Mesh(new T.RingGeometry(.07,.09,32).rotateX(-Math.PI/2),new T.MeshBasicMaterial({color:0xffe066}));
+reticle.visible=false;scene.add(reticle);
+let anchor=null,floorPos=null,wantPlace=false;
+const lift=()=>{if(floorPos){table.position.copy(floorPos);table.position.y+=.88*table.scale.x}};
+function track(frame){const ref=ren.xr.getReferenceSpace(),r=hitSrc&&state==='place'?frame.getHitTestResults(hitSrc)[0]:null,p=r?.getPose(ref);
+ reticle.visible=!!p;if(p){reticle.position.copy(p.transform.position);
+  if(wantPlace){floorPos=reticle.position.clone();anchor?.delete();anchor=null;r.createAnchor?.().then(a=>anchor=a).catch(()=>{})}}
+ wantPlace=false;
+ if(anchor&&frame.trackedAnchors?.has(anchor)){const q=frame.getPose(anchor.anchorSpace,ref);if(q)(floorPos=floorPos||new T.Vector3()).copy(q.transform.position)}
+ lift()}
+function placing(){state='place';hide();$('bottom').hidden=true;$('place').hidden=$('top').hidden=false;
+ if(!ren.xr.isPresenting){table.position.set(0,-1.2,-2.4);table.rotation.y=(+$('rot').value)*Math.PI/180}
+ table.scale.setScalar(+$('size').value);const xr=ren.xr.isPresenting;$('cam').hidden=$('aim').hidden=xr;table.visible=!xr||!!floorPos;$('info').textContent=note}
+$('size').oninput=e=>{table.scale.setScalar(+e.target.value);if(ren.xr.isPresenting)lift()};
+$('rot').oninput=e=>table.rotation.y=e.target.value*Math.PI/180;
+$('confirm').onclick=()=>{if(ren.xr.isPresenting&&!floorPos)return $('info').textContent='ต้องแตะวางโต๊ะบนพื้นก่อน';reticle.visible=false;state='play';$('place').hidden=true;$('bottom').hidden=false;view=ren.xr.isPresenting?0:1;hud()};
+
+/* ---------- การควบคุม ---------- */
+let angle=0,view=1,last=null,moved=0;const VIEWS=['AR','มุมสูง','ด้านข้าง','ใกล้ลูกขาว','ตามไม้คิว'];
+const ray=new T.Raycaster();
+function ndc(e){const b=ren.xr.isPresenting?{left:0,top:0,width:innerWidth,height:innerHeight}:ren.domElement.getBoundingClientRect();return new T.Vector2((e.clientX-b.left)/b.width*2-1,1-(e.clientY-b.top)/b.height*2)}
+function tapTable(e){ray.setFromCamera(ndc(e),ren.xr.isPresenting?ren.xr.getCamera():cam);
+ const p=new T.Vector3();if(!ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),-table.localToWorld(new T.Vector3(0,R,0)).y),p))return;
+ table.worldToLocal(p);if(p.x<=-1.048&&Math.hypot(p.x+1.048,p.z)<=.292&&free(p.x,p.z,cue))put(cue,p.x,p.z)}
+$('pad').onpointerdown=e=>{last=[e.clientX,e.clientY];moved=0;$('pad').setPointerCapture(e.pointerId)};
+$('pad').onpointermove=e=>{if(!last)return;const dx=e.clientX-last[0],dy=e.clientY-last[1];last=[e.clientX,e.clientY];moved+=Math.abs(dx)+Math.abs(dy);
+ if(state==='play'&&!rolling)angle+=dx*.005;else if(state==='place'&&!ren.xr.isPresenting){table.position.x+=dx*.005;table.position.z+=dy*.008}};
+$('pad').onpointerup=e=>{last=null;if(moved>8)return;if(state==='place'&&ren.xr.isPresenting)wantPlace=true;else if(state==='play'&&inHand&&!rolling)tapTable(e)};
+$('l').onclick=()=>angle-=.004;$('r').onclick=()=>angle+=.004;
+$('aim').onclick=()=>{view=ren.xr.isPresenting?0:4};
+$('cam').onclick=()=>{if(ren.xr.isPresenting)return hud('โหมด AR ให้เดินรอบโต๊ะเพื่อเปลี่ยนมุม');view=view%4+1;hud('มุมกล้อง: '+VIEWS[view])};
+$('pause').onclick=()=>settings(hide);$('set').onclick=()=>settings(hide);
+$('power').oninput=e=>$('pv').textContent=e.target.value+'%';
+$('shoot').onclick=()=>{const p=$('power').value/100;if(rolling||!p)return;first=null;potted=[];focus=cue;wait=0;big('');inHand=false;rolling=true;
+ const vx=Math.cos(angle)*p*6,vz=Math.sin(angle)*p*6;cue.body.velocity.set(vx,0,vz);cue.body.angularVelocity.set(vz/R,0,-vx/R);beep(700,.06,.5);hud()};
+
+/* ---------- เส้นเล็ง ไม้คิว ---------- */
+const guide=line([[0,0],[1,0]]),guide2=line([[0,0],[1,0]],0xffe066);
+const stick=mesh(new T.CylinderGeometry(.009,.022,1.4,12),mat(0xd2a86a,.35));
+function seg(l,x1,z1,x2,z2){const a=l.geometry.attributes.position;a.setXYZ(0,x1,R,z1);a.setXYZ(1,x2,R,z2);a.needsUpdate=true;l.geometry.computeBoundingSphere()}
+function aimDraw(){const c=cue.body.position,dx=Math.cos(angle),dz=Math.sin(angle);
+ let t=Math.min(dx?(Math.sign(dx)*(L-R)-c.x)/dx:9,dz?(Math.sign(dz)*(W-R)-c.z)/dz:9),obj;
+ for(const b of balls){if(b===cue||!b.on)continue;const ox=b.body.position.x-c.x,oz=b.body.position.z-c.z,a=ox*dx+oz*dz,q=4*R*R-(ox*ox+oz*oz-a*a);
+  if(a>0&&q>0&&a-Math.sqrt(q)<t){t=a-Math.sqrt(q);obj=b}}
+ const gx=c.x+dx*t,gz=c.z+dz*t;seg(guide,c.x,c.z,gx,gz);guide2.visible=!!obj&&guideOn;
+ if(obj){const p=obj.body.position;seg(guide2,p.x,p.z,p.x+(p.x-gx)*5,p.z+(p.z-gz)*5)}
+ const d=.74+$('power').value*.0025;stick.position.set(c.x-dx*d,R+.09,c.z-dz*d);
+ stick.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),new T.Vector3(dx,-.1,dz).normalize())}
+function camera(){if(ren.xr.isPresenting)return;const s=table.scale.x;cam.up.set(0,1,0);
+ if(state==='play'&&rolling&&follow){const p=focus.body.position,at=table.localToWorld(new T.Vector3(p.x,0,p.z));
+  const eye=table.localToWorld(new T.Vector3(p.x-Math.cos(angle)*.6,1,p.z-Math.sin(angle)*.6));cam.position.lerp(eye,.12);cam.lookAt(at);return}
+ if(state!=='play'||view===0){cam.position.set(0,0,0);cam.rotation.set(-.45,0,0);return}
+ table.updateMatrixWorld();const w=(x,y,z)=>table.localToWorld(new T.Vector3(x,y,z));
+ const c=cue.body.position,dx=Math.cos(angle),dz=Math.sin(angle),k=Math.max(1,1.3/cam.aspect);
+ let at=w(0,0,0),eye;
+ if(view===1){const tall=cam.aspect<1;eye=w(0,1.07*(tall?Math.max(3.75,2.1/cam.aspect):Math.max(2.1,3.75/cam.aspect)),.01);if(tall)cam.up.copy(w(1,0,0).sub(at).normalize())}
+ else if(view===2)eye=w(0,1.7*k,2.6*k);
+ else{const d=view===3?.45:1.3;eye=w(c.x-dx*d,view===3?.35:.6,c.z-dz*d);at=w(c.x+dx*.5,0,c.z+dz*.5)}
+ cam.position.copy(eye);cam.lookAt(at)}
+
+/* ---------- ลูปหลัก ---------- */
+let prev=0,acc=0;
+ren.setAnimationLoop((t,frame)=>{const dt=Math.min((t-prev)/1000,.05);prev=t;
+ if(frame&&hitSrc)track(frame);
+ if(state==='play'&&$('screen').hidden&&rolling){const fp=focus.body.position,near=follow&&focus!==cue&&focus.on&&focus.body.velocity.length()>.05&&POCKETS.some(q=>Math.hypot(fp.x-q[0],fp.z-q[1])<.3);
+  acc+=near?dt*.35:dt;const h=1/480;
+  while(acc>=h){acc-=h;world.step(h);
+   for(const b of balls){if(!b.on)continue;const p=b.body.position,v=b.body.velocity,s=Math.hypot(v.x,v.z);
+    if(s<.025){v.x=v.z=0;b.body.angularVelocity.setZero()}else{const k=Math.max(0,1-.18*h/s),w=b.body.angularVelocity;v.x*=k;v.z*=k;w.x*=k;w.y*=.998;w.z*=k}
+    if(Math.abs(p.x)>L-R/2||Math.abs(p.z)>W-R/2||POCKETS.some(q=>Math.hypot(p.x-q[0],p.z-q[1])<.09)){b.on=false;b.sink={t:0,q:POCKETS.reduce((m,q)=>Math.hypot(p.x-q[0],p.z-q[1])<Math.hypot(p.x-m[0],p.z-m[1])?q:m)};v.setZero();world.removeBody(b.body);potted.push(b);beep(130,.25,.6);big(b===cue?'ลูกขาวลงหลุม':'ลูก'+NAMES[b.type]+' ลงแล้ว!')}}}
+  if(balls.every(b=>!b.on||b.body.velocity.length()<.03)){balls.forEach(b=>{b.body.velocity.setZero();b.body.angularVelocity.setZero()});
+   if(!wait&&!potted.length)big('ไม่ลง');wait+=dt;
+   if(wait>1.5){rolling=false;acc=0;wait=0;big('');judge()}}}
+ for(const b of balls){const k=b.sink;
+  if(!k){if(b.on){b.m.position.copy(b.body.position);b.m.quaternion.copy(b.body.quaternion)}continue}
+  k.t=Math.min(1,k.t+dt/.7);const m=b.m.position,a=Math.min(1,dt*8);
+  m.x+=(k.q[0]-m.x)*a;m.z+=(k.q[1]-m.z)*a;m.y=R-k.t*k.t*R*2.4;b.m.rotateX(dt*8);b.m.scale.setScalar(1-.25*k.t);b.m.visible=k.t<1}
+ const aiming=state==='play'&&!rolling;stick.visible=aiming;guide.visible=aiming&&guideOn;guide2.visible=false;
+ if(aiming)aimDraw();$('shoot').disabled=rolling;table.visible=state!=='menu'&&(!ren.xr.isPresenting||!!floorPos);
+ if(cue)camera();ren.render(scene,cam)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='play')settings(hide)});
+menu();
+</script></body></html>
